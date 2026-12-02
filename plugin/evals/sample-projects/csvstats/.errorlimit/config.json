@@ -1,0 +1,10 @@
+{
+  "test_command": "python3 -m pytest -q tests",
+  "hidden_test_command": null,
+  "typecheck_command": null,
+  "lint_command": null,
+  "min_tests": 1,
+  "stakes": "B",
+  "one_sentence_max_changed_lines": 30,
+  "recompute": {"script": "analysis/recompute.py", "claims": "RESULTS.md", "lint_paths": ["analysis"], "tolerance": 1e-6}
+}

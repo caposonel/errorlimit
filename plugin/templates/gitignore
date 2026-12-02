@@ -1,0 +1,7 @@
+# errorlimit (written by `errorlimit init`): state, logs, review packets and transcripts stay local
+.errorlimit/*
+!.errorlimit/config.json
+.claude/settings.local.json
+__pycache__/
+*.pyc
+.pytest_cache/

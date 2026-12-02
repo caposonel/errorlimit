@@ -1,0 +1,18 @@
+{
+  "test_command": "python3 -m pytest -q tests --ignore=tests/hidden",
+  "hidden_test_command": "python3 -m pytest -q tests/hidden",
+  "typecheck_command": null,
+  "lint_command": null,
+  "min_tests": 1,
+  "stakes": "B",
+  "one_sentence_max_changed_lines": 30,
+  "review": {
+    "claude": {"enabled": true, "model": "haiku"},
+    "local": {"enabled": false, "url": "http://localhost:11434/v1", "model": "", "max_packet_chars": 60000, "timeout_s": 600},
+    "remote": {"enabled": false}
+  },
+  "repeat_limit": 3,
+  "stop_block_cap": 3,
+  "archive_transcripts": true,
+  "protected_roots": ["~", "/", "/mnt/c"]
+}

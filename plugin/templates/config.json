@@ -1,0 +1,16 @@
+{
+  "test_command": "python3 -m pytest -q tests --ignore=tests/hidden",
+  "hidden_test_command": "python3 -m pytest -q tests/hidden",
+  "typecheck_command": "",
+  "lint_command": "",
+  "suites_together": false,
+  "stop_holds": ["integrity", "verify", "handoff", "draft", "pages"],
+  "review": {
+    "claude": {"enabled": false, "model": "haiku"},
+    "failing_input": {"enabled": true},
+    "test_adequacy": {"enabled": true}
+  },
+  "private_paths": ["*bank*", "*personal*", "*finance*", "*medical*", "*tax*"],
+  "vault_path": "",
+  "invariants": []
+}

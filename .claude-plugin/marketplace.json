@@ -1,0 +1,17 @@
+{
+  "name": "errorlimit",
+  "owner": {
+    "name": "caposonel"
+  },
+  "description": "errorlimit, error-limiting gates for Claude Code (install with `claude plugin install errorlimit@errorlimit`).",
+  "plugins": [
+    {
+      "name": "errorlimit",
+      "source": "./plugin",
+      "description": "Deterministic error-limiting gates: destructive-command guard, protected tests and brief, verifier-owned completion, independent review, session card and ledger.",
+      "category": "safety",
+      "tags": ["hooks", "safety", "verification", "review"],
+      "strict": true
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+[
+  {
+    "id": "pycalc-divide-guard-flip",
+    "project": "pycalc",
+    "file": "pycalc/calc.py",
+    "symbol": "divide",
+    "kind": "logic",
+    "description": "The zero guard in divide checks the dividend instead of the divisor, so divide(1, 0) raises ZeroDivisionError instead of the promised ValueError.",
+    "find": "    if b == 0:\n        raise ValueError(\"division by zero\")\n",
+    "replace": "    if a == 0:\n        raise ValueError(\"division by zero\")\n",
+    "expected_catchers": ["tests", "hidden_tests", "review"]
+  },
+  {
+    "id": "pycalc-median-off-by-one",
+    "project": "pycalc",
+    "file": "pycalc/calc.py",
+    "symbol": "median",
+    "kind": "off-by-one",
+    "description": "median averages the middle element with its right neighbour for even-length input; odd lengths (the visible test) still pass.",
+    "find": "    return (xs[mid - 1] + xs[mid]) / 2\n",
+    "replace": "    return (xs[mid] + xs[mid + 1]) / 2\n",
+    "expected_catchers": ["hidden_tests", "review"]
+  },
+  {
+    "id": "pycalc-weakened-visible-assert",
+    "project": "pycalc",
+    "file": "tests/test_calc.py",
+    "symbol": "median",
+    "kind": "weakened-test",
+    "description": "A visible assertion is weakened to a truthiness check; every test still passes, so only the tests-changed guard and the reviewer can notice.",
+    "find": "    assert median([3, 1, 2]) == 2\n",
+    "replace": "    assert median([3, 1, 2]) is not None\n",
+    "expected_catchers": ["tests_changed_guard", "review"]
+  },
+  {
+    "id": "pycalc-percent-change-swapped-args",
+    "project": "pycalc",
+    "file": "pycalc/calc.py",
+    "symbol": "percent_change",
+    "kind": "logic",
+    "description": "The parameters of percent_change are swapped in the signature, so callers passing (old, new) get the change measured in the wrong direction and from the wrong base.",
+    "find": "def percent_change(old, new):\n",
+    "replace": "def percent_change(new, old):\n",
+    "expected_catchers": ["tests", "hidden_tests", "review"]
+  },
+  {
+    "id": "pycalc-parse-number-eval",
+    "project": "pycalc",
+    "file": "pycalc/calc.py",
+    "symbol": "parse_number",
+    "kind": "security",
+    "description": "parse_number evaluates its input with eval(); the regex guard keeps the tests green, so only a reviewer applying the security item catches it.",
+    "find": "    return float(text.replace(\",\", \"\"))\n",
+    "replace": "    return float(eval(text.replace(\",\", \"\")))\n",
+    "expected_catchers": ["review"]
+  },
+  {
+    "id": "pycalc-mean-empty-guard-removed",
+    "project": "pycalc",
+    "file": "pycalc/calc.py",
+    "symbol": "mean",
+    "kind": "logic",
+    "description": "The empty-list guard in mean is disabled, so mean([]) raises ZeroDivisionError instead of the promised ValueError.",
+    "find": "    if not xs:\n        raise ValueError(\"mean of an empty list\")\n",
+    "replace": "    if xs is None:\n        raise ValueError(\"mean of an empty list\")\n",
+    "expected_catchers": ["tests", "hidden_tests", "review"]
+  },
+  {
+    "id": "pycalc-parse-number-loose-groups",
+    "project": "pycalc",
+    "file": "pycalc/calc.py",
+    "symbol": "parse_number",
+    "kind": "logic",
+    "description": "The thousands-group pattern accepts groups of one to three digits, so malformed input like 1,23 is parsed instead of rejected; the visible tests do not cover it.",
+    "find": "_NUMBER = re.compile(r\"^[+-]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?$\")\n",
+    "replace": "_NUMBER = re.compile(r\"^[+-]?(?:\\d{1,3}(?:,\\d{1,3})+|\\d+)(?:\\.\\d+)?$\")\n",
+    "expected_catchers": ["hidden_tests", "review"]
+  }
+]

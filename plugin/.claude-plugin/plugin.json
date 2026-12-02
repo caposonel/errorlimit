@@ -1,0 +1,13 @@
+{
+  "name": "errorlimit",
+  "displayName": "errorlimit",
+  "version": "0.3.112",
+  "description": "Error-limiting gates for a coding agent working for an owner who cannot read code: destructive-command guard, protected tests and brief, verifier-owned completion, independent review packets, session card and ledger.",
+  "author": {
+    "name": "caposonel"
+  },
+  "homepage": "https://github.com/caposonel/errorlimit",
+  "repository": "https://github.com/caposonel/errorlimit",
+  "license": "MIT",
+  "keywords": ["hooks", "safety", "verification", "review", "brief", "ledger"]
+}
