@@ -6,20 +6,22 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from typing import Any
 
-from lib.claude_runs import billing_problem, strip_billing_env
-from lib.core import is_initialized, log_event
+from lib.claude_runs import billing_problem, claude_binary, extract_json, strip_billing_env
+from lib.core import is_initialized, load_rules_file, log_event
 from lib.integrity import NESTED_ENV
-from lib.review_clients import claude_binary, extract_json
 
 TAIL = 16_000_000
 BUDGET = 40_000
 PER_SOURCE = 12_000
 MIN_MESSAGE = 200
 DEFAULT_MODEL = "sonnet"
+RULES_FILE = Path(".claude") / "draft_rules.json"
 KINDS = ("contradicted", "absent_but_present")
 PEER = re.compile(r"<cross-session-message\b([^>]*)>(.*?)</cross-session-message>", re.S)
-NOT_OWNER = ("<", "This session is being continued", "Background (from the session", "Caveat:", "[Request interrupted")
+NOT_OWNER = ("<", "This session is being continued", "Background (from the session", "Caveat:", "[Request interrupted",
+             "Another Claude session sent a message:", "Stop hook feedback:")
 TERM = re.compile(r"\b(?:[A-Z]{2}|[0-9][A-Z]|[A-Z][0-9])-[A-Z0-9]{3,4}\b|\b[A-Z]{2}\s?\d{3,4}\b|\b[A-Z][a-zA-Z]{3,}\b"
                   r"|[֐-׿]{4,}")
 SYSTEM = ("You check one message an assistant wrote to its owner against the sources the assistant had read in its "
@@ -77,7 +79,7 @@ def session_events(transcript: Path, tail: int = TAIL) -> list[dict]:
                     what = str(inp.get("description") or inp.get("file_path") or inp.get("command") or "")[:160]
                     events.append({"kind": "result", "ts": ts, "tool": f"{tool.get('name', '?')}: {what}",
                                    "text": _text(c.get("content")), "name": tool.get("name"), "input": inp,
-                                   "error": bool(c.get("is_error"))})
+                                   "error": bool(c.get("is_error")), "id": c.get("tool_use_id")})
         elif rec.get("type") == "user" and (peer := PEER.search(_text(content))):
             sender = re.search(r'from-name="([^"]*)"', peer.group(1))
             events.append({"kind": "result", "ts": ts, "text": peer.group(2).strip(), "name": "SendMessage", "input": {},
@@ -113,7 +115,7 @@ def packet(events: list[dict], message: str, budget: int = BUDGET) -> tuple[str,
 
 
 def _norm(text) -> str:
-    return re.sub(r"\s+", " ", str(text or "")).strip().lower()
+    return re.sub(r"\s+", " ", re.sub(r"[*`]", "", str(text or ""))).strip().lower()
 
 
 def verified(found, message: str, sources: dict[str, dict]) -> list[dict]:
@@ -165,8 +167,12 @@ def review(root: Path, transcript: Path, message: str, model: str) -> tuple[list
     return kept, meta
 
 
-def at_stop(root: Path, payload: dict, message: str, rules: dict) -> str | None:
-    model = rules.get("second_reader", DEFAULT_MODEL)
+def load_rules(root: Path) -> dict | None:
+    return load_rules_file(root, RULES_FILE)[0]
+
+
+def at_stop(root: Path, payload: dict, message: str) -> str | None:
+    model = (load_rules(root) or {}).get("second_reader", DEFAULT_MODEL)
     path = payload.get("transcript_path")
     if not model or not path:
         return None
@@ -180,3 +186,11 @@ def at_stop(root: Path, payload: dict, message: str, rules: dict) -> str | None:
     return (f"second reader ({model}), the last message: {len(kept)} statement(s) a source read in this session "
             f"contradicts: {shown}. Open the source again and check; fix the message, or tell the owner which "
             "statement stands and why.")
+
+
+def guarded(root: Path, where: str, fn: Any, *args: Any) -> str | None:
+    try:
+        return fn(*args)
+    except Exception as exc:
+        log_event(root, "hook_error", event=where, error=f"second reader: {type(exc).__name__}: {exc}"[:300])
+        return None

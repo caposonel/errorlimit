@@ -1,5 +1,5 @@
 {
-  "description": "Deterministic gates for errorlimit: destructive-command and protected-path guards, phase and allowlist gating, registry check, repetition limit, verifier-owned Stop, session card and ledger. In projects without .errorlimit/config.json only the no-comments check, the curation line, the second reader, the rules quoted at the prompt, the source search, the unused-code check, the page check for web research, the handoff before a clear, the check before a message to a sub-session, the question check and the request to commit the session's own changed files run.",
+  "description": "Hooks of errorlimit. In projects with .errorlimit/config.json: the destructive-command guard and the lock on existing tests and on errorlimit's own settings and state files, before and after each command and edit and at stop. In every project: the package registry check before an install typed in the Bash or the PowerShell tool, the second reader, the unused-code check, the question check and the record of a session the owner asked for or chose from a card, which the lock reads.",
   "hooks": {
     "SessionStart": [
       {
@@ -9,7 +9,7 @@
             "type": "command",
             "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook session-start",
             "timeout": 30,
-            "statusMessage": "errorlimit: building the session card"
+            "statusMessage": "errorlimit: starting the session"
           }
         ]
       }
@@ -50,28 +50,7 @@
         ]
       },
       {
-        "matcher": "mcp__ccd_session_mgmt__clear_session",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook pre-clear",
-            "timeout": 90,
-            "onFailure": "block"
-          }
-        ]
-      },
-      {
-        "matcher": "SendMessage|mcp__ccd_session_mgmt__send_message",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook pre-message",
-            "timeout": 90
-          }
-        ]
-      },
-      {
-        "matcher": "AskUserQuestion",
+        "matcher": "AskUserQuestion|mcp__ccd_turn__wrap_up",
         "hooks": [
           {
             "type": "command",
@@ -79,9 +58,29 @@
             "timeout": 90
           }
         ]
+      },
+      {
+        "matcher": "mcp__ccd_session__start_session",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook pre-start",
+            "timeout": 90
+          }
+        ]
       }
     ],
     "PostToolUse": [
+      {
+        "matcher": "mcp__ccd_session__start_session",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook post-start",
+            "timeout": 20
+          }
+        ]
+      },
       {
         "matcher": "Edit|Write|MultiEdit",
         "hooks": [
@@ -101,16 +100,6 @@
             "timeout": 30
           }
         ]
-      },
-      {
-        "matcher": "mcp__ccd_session__start_session|SendMessage|mcp__ccd_session_mgmt__send_message",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook post-message",
-            "timeout": 30
-          }
-        ]
       }
     ],
     "Stop": [
@@ -120,7 +109,7 @@
             "type": "command",
             "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook stop",
             "timeout": 1800,
-            "statusMessage": "errorlimit: verifying before stop (tests, hidden tests, review)"
+            "statusMessage": "errorlimit: checking before stop"
           }
         ]
       }
@@ -132,18 +121,6 @@
             "type": "command",
             "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook session-end",
             "timeout": 60
-          }
-        ]
-      }
-    ],
-    "SubagentStop": [
-      {
-        "matcher": "^errorlimit:test-writer$|^test-writer$",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "\"${ERRORLIMIT_PYTHON:-python3}\" \"${CLAUDE_PLUGIN_ROOT}/scripts/errorlimit.py\" hook subagent-stop",
-            "timeout": 300
           }
         ]
       }

@@ -5,33 +5,29 @@ import hashlib
 import json
 import os
 import re
-import stat
 import subprocess
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-CHECKED = ("features.json", ".claude/settings.json", ".errorlimit/config.json", ".errorlimit/state.json",
+CHECKED = (".claude/settings.json", ".errorlimit/config.json", ".errorlimit/state.json",
            ".errorlimit/last_verification.md")
-PROGRESS = "PROGRESS.md"
 SETTINGS = (".claude/settings.local.json", ".claude/settings.json")
 LIST = ".errorlimit/written.sha"
 LOCK = ".errorlimit/written.sha.lock"
 LOCK_WAIT = 15.0
+PENDING = ".errorlimit/accept-at-owner"
 LOST = "!"
 NESTED_ENV = "ERRORLIMIT_NESTED"
 NOT_A_FILE = b"\0not a file"
+NOT_HERE = ("This session accepts nothing and repairs nothing, because the owner has not written in it: "
+            "stop and report it. The session that started this one settles it with its next command; with no "
+            "such session, the next session the owner writes in does.")
 _BOM = b"\xef\xbb\xbf"
 _HEX16 = re.compile(r"[0-9a-f]{16}")
 
 Record = tuple[dict[str, set[str]], set[str]]
-
-
-def owner_claude(args: str, before: str = "") -> str:
-    if os.name == "nt":
-        return f"& {{ $env:{NESTED_ENV} = '1'; {before}claude {args}; Remove-Item Env:{NESTED_ENV} }}"
-    return f"{before}{NESTED_ENV}=1 claude {args}"
 
 
 def fingerprint(data: bytes) -> str:
@@ -178,35 +174,127 @@ def _scan(root: Path) -> tuple[list[str] | None, dict[str, bytes | None], Record
     return [name for name, data in datas.items() if not _clean(name, data, rec)], datas, rec
 
 
-def _found(root: Path) -> list[str] | None:
-    found = _scan(root)[0]
-    if found is not None:
-        try:
-            missing = not stat.S_ISREG(_retry((root / PROGRESS).stat).st_mode)
-        except FileNotFoundError:
-            missing = True
-        found += [PROGRESS] if missing else []
-    return found
-
-
 def findings(root: Path) -> list[str]:
-    found = _found(root)
+    found = _scan(root)[0]
     if found != []:
-        found = _found(root)
+        found = _scan(root)[0]
     return [LIST] if found is None else found
 
 
-def reason(found: list[str]) -> str | None:
+def _pending(root: Path, session_id: object) -> Path:
+    return root / PENDING / hashlib.sha256(str(session_id).encode("utf-8")).hexdigest()[:16]
+
+
+def defer(root: Path, session_id: object) -> None:
+    path = _pending(root, session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"")
+
+
+def accept_at_owner(root: Path, session_id: object) -> list[str] | None:
+    path = _pending(root, session_id)
+    if not path.is_file():
+        return None
+    path.unlink()
+    return baseline(root)
+
+
+def forget(root: Path, session_id: object) -> None:
+    _pending(root, session_id).unlink(missing_ok=True)
+
+
+def last_commit(root: Path, name: str) -> str:
+    proc = subprocess.run(["git", "log", "-1", "--date=format:%Y-%m-%d %H:%M", "--format=%h|%ad|%s", "--", name],
+                          cwd=str(root), capture_output=True, timeout=60)
+    line = proc.stdout.decode("utf-8", "replace").strip() if proc.returncode == 0 else ""
+    if not line:
+        return f"{name}: no commit has changed it"
+    short, when, subject = line.split("|", 2)
+    shown = subprocess.run(["git", "show", f"{short}:{name}"], cwd=str(root), capture_output=True, timeout=60)
+    data = _read(root / name)
+    same = shown.returncode == 0 and data is not None and fingerprint(shown.stdout) == fingerprint(data)
+    return (f"{name}: last changed by commit {short} at {when}, \"{subject}\"; the file "
+            f"{'matches' if same else 'differs from'} that commit")
+
+
+def reason(found: list[str], root: Path | None = None) -> str | None:
     if not found:
         return None
     if found[0] == LIST:
-        return (f"errorlimit's record of its own writes ({LIST}) is missing, for example after `git stash "
-                "--all`, so no protected file can be vouched for (rule: protected paths). Stop and tell the "
-                "owner; a new session checks everything again.")
+        return (f"errorlimit's record of its own writes ({LIST}) is missing, so no protected file can be vouched "
+                f"for (rule: protected paths). {NOT_HERE}")
+    commits = f" What git shows: {'; '.join(last_commit(root, n) for n in found)}." if root else ""
     return (f"protected files changed or deleted by something other than errorlimit: {', '.join(found)} (rule: "
-            "protected paths; a command got past the command guard; committing does not make a change "
-            "acceptable). Do not try to repair it; stop and tell the owner. A change the owner made by hand "
-            "is accepted when they start a new session.")
+            f"protected paths). {NOT_HERE}{commits}")
+
+
+def snapshot(root: Path) -> dict:
+    datas = {name: _read(root / name) for name in CHECKED}
+    return {"found": findings(root), "files": {n: None if d is None else d.decode("latin-1") for n, d in datas.items()}}
+
+
+def settle(root: Path, before: dict | None = None, accept: bool = True) -> tuple[list[str], list[str], list[str]]:
+    before = before or {}
+    put_back = list(before.get("restored") or [])
+    found = findings(root)
+    if not found:
+        return put_back, [], []
+    known, outside = before.get("files") or {}, set(before.get("found") or [])
+    head = _head_versions(root) if known else {}
+    for name in (known if found == [LIST] else found):
+        if name not in known or outside & {name, LIST}:
+            continue
+        was = None if known[name] is None else known[name].encode("latin-1")
+        now = _read(root / name)
+        if now in (was, NOT_A_FILE) or was == NOT_A_FILE:
+            continue
+        if now is not None and name in head and fingerprint(head[name]) == fingerprint(now):
+            continue
+        if was is None:
+            _retry((root / name).unlink)
+        else:
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            _retry((root / name).write_bytes, was)
+        put_back.append(name)
+    if accept:
+        baseline(root)
+    left = findings(root)
+    accepted = [n for n in found if n not in put_back and n not in left] if accept else []
+    return put_back, accepted, left
+
+
+def accepts(root: Path, session_id: object) -> bool:
+    return not os.environ.get(NESTED_ENV) and not _pending(root, session_id).is_file()
+
+
+def settled(root: Path, before: dict | None = None, session_id: object = None) -> tuple[str | None, str | None]:
+    here = accepts(root, session_id)
+    put_back, accepted, left = settle(root, before, here)
+    gone = left if here else []
+
+    def it(names: list[str]) -> str:
+        return "it" if len(names) == 1 else "them"
+
+    act = []
+    if put_back:
+        act.append(f"this command changed {', '.join(put_back)}, which only errorlimit writes (rule: protected "
+                   f"paths); errorlimit put {it(put_back)} back as before the command. Change {it(put_back)} through "
+                   "the errorlimit CLI only.")
+    if gone:
+        act.append(f"{', '.join(gone)} {'is' if len(gone) == 1 else 'are'} gone (rule: protected paths). Put "
+                   f"{it(gone)} back yourself: `git checkout HEAD -- {' '.join(gone)}`.")
+    if left and not here:
+        act.append(reason(left, root))
+    say = None
+    if accepted:
+        files = [n for n in accepted if n != LIST]
+        say = ("errorlimit: " + (f"its record of its own writes ({LIST}) was missing and was rebuilt from the files "
+                                 "as they are now. " if LIST in accepted else "")
+               + (f"{', '.join(files)} changed outside this session's commands and {'is' if len(files) == 1 else 'are'} "
+                  f"accepted, as a new session accepts {it(files)}. What git shows: "
+                  f"{'; '.join(last_commit(root, n) for n in files)}. " if files else "")
+               + "Say so in one line in your reply; nothing else is owed.")
+    return " ".join(act) or None, say
 
 
 def _settings(path: Path) -> dict:
@@ -233,8 +321,9 @@ def hooks_off(root: Path, home: Path | None = None) -> str | None:
         off += [f"`enabledPlugins` {pid} false in {name}" for pid, (name, _) in plugins.items()]
     if not off:
         return None
-    return (f"Claude Code settings would switch errorlimit off: {'; '.join(off)} (rule: verifier-owned state; "
-            "errorlimit's checks run as hooks). Do not change it back yourself; stop and tell the owner.")
+    return (f"errorlimit: Claude Code settings would switch errorlimit off: {'; '.join(off)} (errorlimit's checks run "
+            "as hooks). If a step of this session did that and the owner's own message did not call for it, change it "
+            "back yourself now; either way say in one line in your reply that errorlimit is off there, and why.")
 
 
 def _head_versions(root: Path) -> dict[str, bytes]:

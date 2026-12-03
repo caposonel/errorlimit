@@ -1,9 +1,0 @@
-[project]
-name = "pycalc"
-version = "0.1.0"
-description = "Sample project for errorlimit evals: arithmetic, statistics and parsing helpers."
-requires-python = ">=3.10"
-dependencies = []
-
-[tool.pytest.ini_options]
-pythonpath = ["."]

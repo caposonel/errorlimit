@@ -12,8 +12,6 @@ import tempfile
 import traceback
 from pathlib import Path
 from typing import Any, Callable
-from lib.privacy import DEFAULT_PRIVATE_PATHS
-from lib.critic_defaults import FIXED, REVIEW_DEFAULTS
 from lib.integrity import _retry, finish_write
 
 STATE_DIR = ".errorlimit"
@@ -21,58 +19,10 @@ CONFIG_FILE = "config.json"
 STATE_FILE = "state.json"
 LOG_FILE = "log.jsonl"
 METRICS_FILE = "metrics.jsonl"
-LEDGER_FILE = "ledger.jsonl"
-PROGRESS_FILE = "PROGRESS.md"
-FEATURES_FILE = "features.json"
-LAST_VERIFICATION_FILE = "last_verification.md"
 
-PHASES = ("idle", "brief", "plan", "build", "verify", "accept")
-SIZES = ("one-sentence", "feature", "project")
-
-PLUGIN_ROOT = Path(__file__).resolve().parents[2]
-TEMPLATES_DIR = PLUGIN_ROOT / "templates"
-
-DEFAULT_CONFIG: dict[str, Any] = {
-    "test_command": "python3 -m pytest -q tests",
-    "hidden_test_command": "python3 -m pytest -q tests/hidden",
-    "typecheck_command": "",
-    "lint_command": "",
-    "suites_together": False,
-    "stop_holds": ["integrity", "verify", "handoff", "draft", "pages"],
-    "review": copy.deepcopy(REVIEW_DEFAULTS),
-    "private_paths": list(DEFAULT_PRIVATE_PATHS),
-    "vault_path": "",
-    "invariants": [],
-}
-
-DEFAULT_STATE: dict[str, Any] = {
-    "phase": "idle",
-    "size": None,
-    "brief_id": None,
-    "brief_hash": None,
-    "plan_critiqued": False,
-    "allowlist": [],
-    "session_written_files": [],
-    "counters": {"stop_blocks": 0, "repeats": {}, "tracked_files_at_start": None,
-                 "edits_per_file": {}},
-    "last_review_commit": None,
-    "last_verification": None,
-}
-
-STANDING_RULES = (
-    "Evidence, not claims: report only what `errorlimit verify` recorded; label the rest unverified.",
-    "No edits to protected files (tests/, BRIEF.md, PLAN.approved.md, features.json, PROGRESS.md, "
-    ".errorlimit/); if a test seems wrong, stop and say so.",
-    "Status: only the card `errorlimit status` prints (changed / verified / unverified / open items / next step), "
-    "verbatim, never from memory.",
-)
-
-PROGRESS_HEADER = (
-    "# PROGRESS\n\n"
-    "Append-only ledger written by `errorlimit ledger`; do not edit by hand.\n"
-    "Format: `- <ISO time> | session=<id> | phase=<phase> | brief=<id> | features=<passed>/<total> "
-    "| verification=<summary> | findings=<open> | next=<step> | note=<text>`\n\n"
-)
+DEFAULT_CONFIG: dict[str, Any] = {"stop_holds": ["integrity", "draft"]}
+FIXED = {"protected_roots": ["~", "/", "/mnt/c"]}
+DEFAULT_STATE: dict[str, Any] = {"session_written_files": [], "counters": {}}
 
 
 class CliError(Exception):
@@ -219,12 +169,8 @@ def load_state(root: Path) -> dict:
     except FileNotFoundError:
         data = {}
     except (OSError, ValueError, TypeError) as exc:
-        raise CliError(f"{path} cannot be read ({type(exc).__name__}: {exc}); it was left as it is. The owner runs "
-                       "`errorlimit state repair --reason ...` in a terminal if it stays so.") from exc
-    state = deep_merge(DEFAULT_STATE, data)
-    if state.get("phase") == "review":
-        state["phase"] = "accept"
-    return state
+        raise CliError(f"{path} cannot be read ({type(exc).__name__}: {exc}); it was left as it is.") from exc
+    return deep_merge(DEFAULT_STATE, data)
 
 
 def save_state(root: Path, state: dict) -> None:
@@ -237,115 +183,6 @@ def log_event(root: Path, kind: str, **fields: Any) -> None:
 
 def append_metric(root: Path, kind: str, **fields: Any) -> None:
     _append_jsonl(Path(root) / STATE_DIR / METRICS_FILE, {"ts": now_iso(), "kind": kind, **fields})
-
-
-def set_phase(root: Path, state: dict, phase: str, reason: str, **extra: Any) -> dict:
-    if phase not in PHASES:
-        raise CliError(f"unknown phase {phase!r}; expected one of {', '.join(PHASES)}")
-    previous = state.get("phase")
-    state["phase"] = phase
-    state.update(extra)
-    save_state(root, state)
-    log_event(root, "phase", **{"from": previous, "to": phase, "reason": reason})
-    return state
-
-
-
-def load_features(root: Path) -> dict:
-    data = read_json(Path(root) / FEATURES_FILE, None)
-    if not isinstance(data, dict) or not isinstance(data.get("features"), list):
-        return {"schema": "errorlimit.features/1", "features": []}
-    return data
-
-
-def save_features(root: Path, data: dict) -> None:
-    write_json(Path(root) / FEATURES_FILE, data)
-
-
-def features_counts(root: Path) -> tuple[int, int]:
-    feats = load_features(root)["features"]
-    passed = sum(1 for f in feats if isinstance(f, dict) and f.get("passes") is True)
-    return passed, len(feats)
-
-
-def open_findings(root: Path) -> tuple[int, int]:
-    try:
-        runs = sorted((p for p in (Path(root) / STATE_DIR / "review").iterdir() if (p / "findings.json").is_file()),
-                      key=lambda p: p.stat().st_mtime)
-    except OSError:
-        runs = []
-    hooks = importlib.import_module("lib.hooks_session")
-    n = len(hooks.open_promoted(runs[-1])) if runs else 0
-    last = load_state(root).get("last_review") or {}
-    if not n or last.get("run_id") != runs[-1].name or not last.get("fp"):
-        return n, 0
-    if hooks.work_fingerprint(root) == last["fp"] or (last.get("tree") and
-                                                       last["tree"] == importlib.import_module("lib.review").work_tree(root)):
-        return n, 0
-    return 0, n
-
-
-def verification_summary(state: dict) -> str:
-    last = state.get("last_verification")
-    if not isinstance(last, dict):
-        return "none"
-    return str(last.get("summary") or ("pass" if last.get("ok") else "fail"))
-
-
-def _field(value: Any) -> str:
-    text = "-" if value in (None, "") else str(value)
-    return " ".join(text.replace("|", "/").split())
-
-
-def format_progress_line(entry: dict) -> str:
-    parts = [
-        entry["ts"], f"session={_field(entry.get('session_id'))}", f"phase={_field(entry.get('phase'))}",
-        f"brief={_field(entry.get('brief_id'))}",
-        f"features={entry.get('features_passed', 0)}/{entry.get('features_total', 0)}",
-        f"verification={_field(entry.get('verification'))}", f"findings={_field(entry.get('open_findings'))}",
-        f"next={_field(entry.get('next'))}",
-    ]
-    if entry.get("note"):
-        parts.append(f"note={_field(entry['note'])}")
-    return "- " + " | ".join(parts)
-
-
-def last_progress_entry(root: Path) -> dict | None:
-    for line in reversed(read_text(Path(root) / PROGRESS_FILE).splitlines()):
-        if line.startswith("- ") and " | phase=" in line:
-            parts = [p.strip() for p in line[2:].split(" | ")]
-            entry: dict[str, Any] = {"ts": parts[0], "raw": line}
-            for part in parts[1:]:
-                key, _, value = part.partition("=")
-                entry[key] = value
-            return entry
-    return None
-
-
-def append_ledger(root: Path, phase: str, note: str, **fields: Any) -> None:
-    root = Path(root)
-    state = load_state(root)
-    passed, total = features_counts(root)
-    findings_given = fields.pop("open_findings", None)
-    entry: dict[str, Any] = {
-        "ts": now_iso(),
-        "session_id": fields.pop("session_id", None) or os.environ.get("CLAUDE_SESSION_ID") or "-",
-        "phase": phase,
-        "brief_id": fields.pop("brief_id", None) or state.get("brief_id"),
-        "features_passed": passed,
-        "features_total": total,
-        "verification": fields.pop("verification", None) or verification_summary(state),
-        "open_findings": open_findings(root)[0] if findings_given is None else findings_given,
-        "next": fields.pop("next", None) or fields.pop("next_step", None) or "-",
-        "note": note,
-    }
-    entry.update(fields)
-    _append_jsonl(root / STATE_DIR / LEDGER_FILE, entry)
-    progress = root / PROGRESS_FILE
-    text = read_text(progress) or PROGRESS_HEADER
-    if not text.endswith("\n"):
-        text += "\n"
-    atomic_write(progress, text + format_progress_line(entry) + "\n")
 
 
 def rel_path(root: Path, path: str | Path) -> str:
@@ -415,11 +252,6 @@ def resolve_root(args: Any) -> Path:
     return project_root(getattr(args, "project", None))
 
 
-def require_initialized(root: Path) -> None:
-    if not is_initialized(root):
-        raise CliError(f"{root} is not an errorlimit project; run `errorlimit init` there first.")
-
-
 def output(args: Any, data: dict, text: str = "") -> None:
     if getattr(args, "json", False):
         print(json.dumps(data, indent=2, ensure_ascii=False, default=str))
@@ -434,15 +266,13 @@ HOOK_HANDLERS: dict[str, tuple[str, str]] = {
     "pre-edit": ("hooks_guard", "pre_edit"),
     "post-edit": ("hooks_guard", "post_edit"),
     "post-bash": ("hooks_guard", "post_bash"),
-    "pre-clear": ("handoff", "pre_clear"),
-    "pre-message": ("handoff", "pre_message"),
     "pre-ask": ("ask", "pre_ask"),
-    "post-message": ("goal_wait", "post_message"),
+    "pre-start": ("hooks_prompt", "before_start"),
+    "post-start": ("hooks_prompt", "after_start"),
     "stop": ("hooks_session", "stop"),
     "session-end": ("hooks_session", "session_end"),
-    "subagent-stop": ("hooks_session", "subagent_stop"),
 }
-GUARD_EVENTS = frozenset({"pre-bash", "pre-edit", "pre-clear"})
+GUARD_EVENTS = frozenset({"pre-bash", "pre-edit"})
 
 
 def cmd_hook(args: Any) -> int:
@@ -450,6 +280,8 @@ def cmd_hook(args: Any) -> int:
     payload = read_hook_input()
     start = getattr(args, "project", None) or payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR")
     root = project_root(start)
+    if event == "post-bash" and not is_initialized(root):
+        importlib.import_module("lib.bash_watch").config_back(root, payload)
     if not is_initialized(root):
         return int(importlib.import_module("lib.everywhere").run(event, payload, root) or 0)
     if event in GUARD_EVENTS and not payload:
@@ -470,11 +302,11 @@ def cmd_hook(args: Any) -> int:
         log_event(root, "hook_error", event=event, error=f"{type(exc).__name__}: {exc}"[:500], where=where, path=path)
         if event in GUARD_EVENTS:
             return hook_deny(f"hook error ({type(exc).__name__}: {exc}) in {event} at {where}; rule: guards fail "[:700]
-                             + "closed. Run `errorlimit status` and report the error to the owner.")
+                             + "closed. Report the error to the owner.")
         if event in ("stop", "post-bash") and not payload.get("stop_hook_active"):
             on = f" on {Path(path).name}" if path else ""
             return hook_block(f"hook error ({type(exc).__name__}{on} at {where}) in the {event} hook, so nothing was "
-                              "checked or verified. Run `errorlimit status` and report the error to the owner.")
+                              "checked. Report the error to the owner.")
         return 0
 
 

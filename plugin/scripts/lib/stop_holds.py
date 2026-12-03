@@ -6,9 +6,8 @@ from typing import Callable, Iterable
 from lib.core import atomic_write, read_text, sha256_text
 from lib.hooks_prompt import QUOTED
 
-HOLDS = ("integrity", "verify", "handoff", "draft", "pages")
-NAMES = {"deslop": "clean-up", "pages": "web pages", "draft": "draft check", "commit": "uncommitted files",
-         "handoff": "hand-off"}
+HOLDS = ("integrity", "draft")
+NAMES = {"deslop": "clean-up", "draft": "second reader"}
 NEXT = ("errorlimit, from the end of your last turn (the stop was not held for these; do them in this turn, after "
         "the owner's request):")
 

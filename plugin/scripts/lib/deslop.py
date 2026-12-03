@@ -5,21 +5,21 @@ import hashlib
 import json
 import os
 import re
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from lib.core import STATE_DIR, atomic_write, git, log_event, output, read_text, resolve_root, save_state
-from lib.design import SEEN
+from lib.core import STATE_DIR, atomic_write, git, log_event, output, read_text, resolve_root
 
+SEEN = Path(tempfile.gettempdir()) / "errorlimit-design-seen"
 PY = {".py"}
 JS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}
 JS_DEF = re.compile(r"^(?:export\s+(?:default\s+)?)?(?:async\s+)?"
                     r"(?:function\s*\*?\s*([A-Za-z_$][\w$]*)|(?:const|let|var|class)\s+([A-Za-z_$][\w$]*))", re.M)
 WINDOW = 8
 MAX_FILE = 512_000
-DUE_LINES = 1000
 
 
 def is_test(path: Path) -> bool:
@@ -182,34 +182,6 @@ def at_stop(root: Path, payload: dict) -> str | None:
     return ("errorlimit unused-code check: code written in this session adds " + "; ".join(fresh[:8])
             + ". Delete what is not needed, or call the existing code instead of the copy. If something is used from "
               "outside this checkout, say so in your reply. Sent once.")
-
-
-def grown_since_pass(root: Path) -> tuple[int, bool]:
-    passes = [p.stat().st_mtime for p in (root / STATE_DIR / "drafts" / "deslop").glob("*/candidates.json")]
-    log = git(root, "log", "-i", "-E", "--grep=de-?slop", "-n", "50", "--format=%ct %s").stdout.splitlines()
-    passes += [int(t) for t, _, subject in (row.partition(" ") for row in log) if re.match(r"de-?slop\b", subject, re.I)]
-    since = [f"--since=@{int(max(passes))}"] if passes else []
-    added = 0
-    for row in git(root, "log", "--numstat", "--format=", *since).stdout.splitlines():
-        count, _, rest = row.partition("\t")
-        path = Path(rest.partition("\t")[2])
-        if count.isdigit() and path.suffix.lower() in PY | JS and not is_test(path):
-            added += int(count)
-    return added, bool(passes)
-
-
-def project_due(root: Path, state: dict) -> str | None:
-    today = time.strftime("%Y-%m-%d")
-    if state.get("deslop_asked") == today:
-        return None
-    added, had_pass = grown_since_pass(root)
-    if added < DUE_LINES:
-        return None
-    state["deslop_asked"] = today
-    save_state(root, state)
-    since = "since its last whole-project deslop pass" if had_pass else "and it has never had a whole-project deslop pass"
-    return (f"Verification passed. {added} lines of code were added to this project {since}. Run "
-            "/errorlimit:deslop whole project now; its checked items are applied without asking the owner.")
 
 
 def guarded(root: Path, fn: Any, *args: Any) -> str | None:

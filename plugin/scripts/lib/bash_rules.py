@@ -7,25 +7,17 @@ import shlex
 import tempfile
 from pathlib import Path
 
-from lib.bash_self import errorlimit_subcommand, reads_writer_folder  # noqa: F401  (public via this module)
-from lib.bash_shell import drop_written_text, expand_assignments, mask_quotes, program_given
+from lib.bash_self import reads_writer_folder  # noqa: F401  (public via this module)
+from lib.bash_shell import FRESH_DIR, drop_written_text, expand_assignments, mask_quotes, program_given
 
 WRAPPERS = {"sudo", "doas", "env", "nohup", "time", "timeout", "nice", "ionice", "command", "builtin",
             "exec", "stdbuf", "xargs", "noglob"}
 INTERPRETERS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "source", ".", "python", "python3", "python2",
                 "node", "perl", "ruby", "php", "pwsh", "powershell", "deno", "bun"}
-READ_ONLY = {"ls", "cat", "head", "tail", "pwd", "echo", "printf", "grep", "rg", "find", "wc", "which", "stat",
-             "du", "df", "env", "printenv", "date", "true", "type", "file", "tree", "less", "more", "test", "[",
-             "diff", "sort", "uniq", "cut", "awk", "jq", "realpath", "dirname", "basename", "whoami", "id", "uname"}
-READ_ONLY_GIT = {"status", "diff", "log", "show", "rev-parse", "ls-files", "blame", "describe", "shortlog"}
 SHELLS = r"(?:ba|z|da|k|fi)?sh"
 
-PROTECTED_FILES = {"BRIEF.md", "PLAN.approved.md", "features.json", "PROGRESS.md",
-                   ".claude/settings.json", ".claude/settings.local.json"}
+PROTECTED_FILES = {".claude/settings.json", ".claude/settings.local.json"}
 ERRORLIMIT_WRITABLE = (".errorlimit/tests_staging/", ".errorlimit/drafts/")
-STATE_OVERRIDE_RE = re.compile(r"\berrorlimit(?:\.py)?\b[^|;&]*\bstate\s+set\s+(?:phase\s+(?:build|verify|"
-                               r"accept)|brief_hash|brief_id|allowlist|plan_critiqued|last_review_commit)\b")
-CONFIG_SET_RE = re.compile(r"\berrorlimit(?:\.py)?\b[^|;&]*\bconfig\s+set\b")
 SECRET_RE = re.compile(r"(^|/)(\.env(\.[^/]*)?|\.netrc|\.npmrc|\.pypirc|credentials(\.json)?|"
                        r"id_(rsa|dsa|ecdsa|ed25519)[^/]*|[^/]+\.(pem|key|p12|pfx|jks|keystore))$", re.I)
 HIDDEN_DIRS_RE = re.compile(r"(^|/)(\.git|\.obsidian|\.ssh|\.aws|\.gnupg)(/|$)")
@@ -58,12 +50,15 @@ def is_artifact(rel: str) -> bool:
     return bool(ARTIFACT_RE.search(rel.replace("\\", "/")))
 
 
-def protected_reason(rel: str) -> str | None:
+def protected_reason(rel: str, root: Path) -> str | None:
     if rel in PROTECTED_FILES:
         return f"{rel} is written only by the errorlimit CLI (rule: protected paths)."
     if rel == "tests" or rel.startswith("tests/") or "/tests/" in rel or rel.endswith("/tests"):
-        return ("tests/ derives from the brief and the builder never edits it (rule: protected paths). "
-                "If a test seems wrong, stop and say so; new tests go to .errorlimit/tests_staging/.")
+        from lib.hooks_session import existing_test
+        if existing_test(root, rel):
+            return (f"{rel} is an existing test, and an existing test is not edited, overwritten, renamed or deleted "
+                    "(rule: protected paths). A new test needs nobody's approval: write it directly under tests/, in "
+                    "a new file. If a test already there seems wrong, stop and say so.")
     if rel == ".errorlimit" or rel.startswith(".errorlimit/"):
         if rel.startswith(ERRORLIMIT_WRITABLE):
             return None
@@ -170,26 +165,6 @@ def stashes_all(segment: str) -> bool:
     return False
 
 
-def is_read_only(command: str) -> bool:
-    segments = split_segments(command)
-    if not segments or redirect_targets(command):
-        return False
-    for seg in segments:
-        toks = tokens(seg)
-        if not toks:
-            continue
-        head = os.path.basename(toks[0])
-        if head in READ_ONLY:
-            continue
-        if head == "git" and len(toks) > 1 and toks[1] in READ_ONLY_GIT:
-            continue
-        if (sub := errorlimit_subcommand(seg)) == "status" or (sub == "state" and "get" in toks):
-            continue
-        return False
-    return True
-
-
-
 GIT = r"\bgit\b(?:\s+(?:-c\s+\S+|-C\s+\S+|--git-dir=\S+|--work-tree=\S+|--no-pager|-[a-zA-Z]))*\s+"
 GIT_CLEAN = re.compile(GIT + r"clean\b")
 GIT_STASH = re.compile(GIT + r"stash\b(.*)", re.S)
@@ -242,10 +217,13 @@ def resolve_target(raw: str, cwd: Path) -> tuple[Path | None, bool, bool]:
 
 
 def target_reason(raw: str, recursive: bool, root: Path, cwd: Path, protected: list[Path]) -> str | None:
+    if raw == FRESH_DIR:
+        return None
     resolved, variable, _ = resolve_target(raw, cwd)
     if variable:
         if recursive:
-            return f"rm -r with a variable in the target ({raw}): an empty variable turns it into a root delete"
+            return (f"rm -r with a variable in the target ({raw}): an empty variable turns it into a root delete; a "
+                    'scratch folder passes when it is set and deleted as `T=$(mktemp -d); ...; rm -rf "$T"`')
         return None
     assert resolved is not None
     root_r = Path(os.path.normpath(str(root)))
@@ -253,7 +231,7 @@ def target_reason(raw: str, recursive: bool, root: Path, cwd: Path, protected: l
         return f"delete aimed at {resolved} (a protected root or the project root)"
     if root_r in resolved.parents:
         rel = resolved.relative_to(root_r).as_posix()
-        why = protected_reason(rel)
+        why = protected_reason(rel, root)
         return f"delete of {rel}: {why}" if why else None
     if recursive and not any(t in resolved.parents for t in TEMP_ROOTS):
         return f"recursive delete outside the project ({resolved})"
@@ -415,6 +393,9 @@ def normalize_name(eco: str, token: str) -> str:
     return t.split(":", 1)[0]
 
 
+REDIRECT_TOKEN = re.compile(r"[\d*&]?>>?")
+
+
 def package_requests(command: str) -> list[tuple[str, str]]:
     out: list[tuple[str, str]] = []
     for seg in split_segments(command):
@@ -434,6 +415,9 @@ def package_requests(command: str) -> list[tuple[str, str]]:
                     continue
                 if a in VALUE_FLAGS:
                     skip_next = True
+                    continue
+                if REDIRECT_TOKEN.match(a) or a == "`":
+                    skip_next = bool(REDIRECT_TOKEN.fullmatch(a))
                     continue
                 if a.startswith("-") or a in (".", "..") or a.startswith(SKIP_PREFIX) or a.endswith(SKIP_SUFFIX):
                     continue

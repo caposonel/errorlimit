@@ -7,7 +7,7 @@ import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 
-USER_AGENT = "errorlimit-registry-check/1.0 (+https://github.com/caposonel/errorlimit)"
+USER_AGENT = "errorlimit-registry-check/1.0"
 SUSPICIOUS_AGE_DAYS = 30
 _ALIASES = {
     "pypi": "pypi", "pip": "pypi", "pip3": "pypi", "python": "pypi", "uv": "pypi", "poetry": "pypi", "pipx": "pypi",

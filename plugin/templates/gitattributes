@@ -1,7 +1,0 @@
-# errorlimit (written by `errorlimit init`): one line-ending policy at the Windows/WSL boundary.
-# The owner's projects mix CRLF and LF in one folder and carry a BOM and a CR-only script; core.autocrlf
-# hides the churn from git diff, so the repository states the rule itself.
-* text=auto eol=lf
-*.cmd text eol=crlf
-*.bat text eol=crlf
-*.ps1 text eol=crlf

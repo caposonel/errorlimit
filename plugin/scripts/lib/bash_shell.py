@@ -15,6 +15,9 @@ SAFE_VALUE = re.compile(r"[^\"'$`\n\\]+" if os.name != "nt" else r"[^\"'$`\n]+")
 EVAL_LETTERS, STDIN_LETTERS, ARG_LETTERS = {"sh": "c", "python": "cm", "perl": "eE", "ruby": "e", "node": "ep"}, \
     {"sh": "s"}, {"python": "WX"}
 SCRIPT = re.compile(r"[^-\s]\S*\.(?:py|pyw|sh|bash|js|mjs|cjs|ts|pl|rb)")
+FRESH_DIR = "$(mktemp -d)"
+FRESH = re.compile(r"\s*(?:export\s+)?(" + NAME + r")=\"?\$\(mktemp -d(?: [-\w./ ]*)?\)\"?\s*")
+MKTEMP_REDEFINED = re.compile(r"\bmktemp\s*\(\)|\b(?:alias|function)\s+mktemp\b")
 
 
 def mask_quotes(text: str) -> str:
@@ -59,6 +62,8 @@ def _substitute(text: str, known: dict[str, str]) -> str:
 
     def bare(m: re.Match) -> str:
         value = known.get(m.group(1) or m.group(2))
+        if value == FRESH_DIR:
+            return f'"{value}"'
         return f"'{value}'" if value and not re.search(r"[\s*?\[]", value) else m.group(0)
 
     def piece(m: re.Match) -> str:
@@ -70,10 +75,19 @@ def _substitute(text: str, known: dict[str, str]) -> str:
 
 def expand_assignments(command: str) -> str:
     known: dict[str, str] = {}
-    out, sure = [], True
+    out, sure, certain = [], True, True
+    redefined = bool(MKTEMP_REDEFINED.search(command))
     for sep, stmt in statements(command):
         stmt = _substitute(stmt, known)
         out.append(sep + stmt)
+        certain = sep in ("", ";", "\n") or (certain and sep == "&&")
+        if fresh := FRESH.fullmatch(stmt):
+            if sure and certain and not redefined:
+                known[fresh.group(1)] = FRESH_DIR
+            else:
+                known.pop(fresh.group(1), None)
+            certain = False
+            continue
         try:
             toks = shlex.split(stmt)
         except ValueError:
@@ -82,16 +96,23 @@ def expand_assignments(command: str) -> str:
             sure = False
         words = toks[1:] if toks[:1] in (["export"], ["readonly"]) else toks
         pairs = [m.groups() for w in words if (m := re.match(r"(" + NAME + r")(\+?)=(.*)$", w, re.S))]
-        if sure and sep in ("", ";", "\n") and words and len(pairs) == len(words):
+        if sure and certain and words and len(pairs) == len(words):
             for name, plus, value in pairs:
                 if not plus and SAFE_VALUE.fullmatch(value):
                     known[name] = value
                 else:
                     known.pop(name, None)
+                    certain = False
             continue
+        certain = certain and _enters_a_folder(toks)
         for name in [p[0] for p in pairs] + (toks[1:] if toks[:1] in (["unset"], ["read"], ["for"]) else []):
             known.pop(name, None)
     return "".join(out)
+
+
+def _enters_a_folder(toks: list[str]) -> bool:
+    from lib.bash_rules import windows_path  # noqa: WPS433 (bash_rules imports this module)
+    return len(toks) == 2 and toks[0] == "cd" and os.path.isabs(there := windows_path(toks[1])) and os.path.isdir(there)
 
 
 def drop_written_text(command: str) -> str:

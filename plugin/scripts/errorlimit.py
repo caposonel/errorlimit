@@ -12,8 +12,8 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-MODULES = ("lib.core", "lib.verify", "lib.review")
-GUARD_EVENTS = {"pre-bash", "pre-edit", "pre-clear"}
+MODULES = ("lib.core",)
+GUARD_EVENTS = {"pre-bash", "pre-edit"}
 
 try:
     from lib.core import CliError
@@ -47,7 +47,7 @@ def command_token(argv: list[str]) -> str | None:
 def build_parser() -> tuple[argparse.ArgumentParser, argparse._SubParsersAction, list[tuple[str, str]]]:
     parser = argparse.ArgumentParser(prog="errorlimit",
                                      description="errorlimit: deterministic gates for an agent working for a "
-                                                 "non-coding owner (hooks, brief, verify, review).")
+                                                 "non-coding owner (hooks, test lock).")
     parser.add_argument("--list-commands", action="store_true", help="print every registered subcommand")
     common(parser, top=True)
     subparsers = parser.add_subparsers(dest="command", metavar="<command>")

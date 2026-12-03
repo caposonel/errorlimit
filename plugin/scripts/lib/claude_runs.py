@@ -4,10 +4,10 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 from pathlib import Path
-
-from lib.integrity import owner_claude
+from typing import Any
 
 BILLING_VARS = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX",
                 "CLAUDE_CODE_USE_FOUNDRY")
@@ -30,7 +30,7 @@ def billing_problem(exe: str, env: dict, cwd: Path | None = None) -> str | None:
                             stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return (f"errorlimit could not ask Claude Code which account it is signed in with ({type(exc).__name__}), "
-                f"so the Claude reviewers did not run. {login}")
+                f"so the second reader did not run. {login}")
     try:
         status = json.loads(cp.stdout)
     except ValueError:
@@ -40,11 +40,11 @@ def billing_problem(exe: str, env: dict, cwd: Path | None = None) -> str | None:
         return None
     if method in PER_USE:
         return (f"Claude Code on this computer is signed in to {PER_USE[method]}, not your Claude plan, so the "
-                f"Claude reviewers did not run and nothing was billed. {login}")
+                f"second reader did not run and nothing was billed. {login}")
     if method == "none":
-        return f"Claude Code is not signed in, so the Claude reviewers did not run. {login}"
+        return f"Claude Code is not signed in, so the second reader did not run. {login}"
     return (f"errorlimit could not read which account Claude Code is signed in with (`auth status` exited "
-            f"{cp.returncode}), so the Claude reviewers did not run. {login}")
+            f"{cp.returncode}), so the second reader did not run. {login}")
 
 
 def _ps_quote(text: str) -> str:
@@ -58,9 +58,26 @@ def sign_in_command(exe: str) -> str:
     return f"{'& ' if word.startswith(chr(39)) else ''}{word} auth login"
 
 
-def second_terminal_command(agent: str, prompt_path: Path, out_path: Path, root: Path, max_turns: int = 40) -> str:
-    q = _ps_quote if (nt := os.name == "nt") else shlex.quote
-    run = owner_claude(f"-p --agent {q(agent)} --output-format json --max-turns {int(max_turns)} "
-                       f"--no-session-persistence > {q(str(out_path))}",
-                       f"{'Get-Content -Raw' if nt else 'cat'} {q(str(prompt_path))} | ")
-    return f"Set-Location -ErrorAction Stop {q(str(root))}; {run}" if nt else f"cd {q(str(root))} && {run}"
+def claude_binary() -> str | None:
+    return os.environ.get("ERRORLIMIT_CLAUDE_BIN") or shutil.which("claude")
+
+
+def extract_json(text: str | None) -> Any:
+    if not text:
+        return None
+    candidates = [m.group(1).strip() for m in re.finditer(r"```(?:json|JSON)?\s*(.*?)```", text, re.S)]
+    candidates.append(text.strip())
+    for cand in candidates:
+        try:
+            return json.loads(cand)
+        except ValueError:
+            continue
+    decoder = json.JSONDecoder()
+    for i, ch in enumerate(text):
+        if ch in "[{":
+            try:
+                obj, _end = decoder.raw_decode(text[i:])
+                return obj
+            except ValueError:
+                continue
+    return None
